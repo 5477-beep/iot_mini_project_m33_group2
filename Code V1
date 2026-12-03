@@ -1,0 +1,101 @@
+#define BLYNK_TEMPLATE_ID "YOUR_TEMPLATE_ID"
+#define BLYNK_TEMPLATE_NAME "YOUR_TEMPLATE_NAME"
+#define BLYNK_AUTH_TOKEN "YOUR_AUTH_TOKEN"
+
+#define BLYNK_PRINT Serial
+
+#include <WiFi.h>
+#include <WiFiClient.h>
+#include <BlynkSimpleEsp32.h>
+#include <HardwareSerial.h>
+
+// ข้อมูล WiFi
+char auth[] = BLYNK_AUTH_TOKEN;
+char ssid[] = "YOUR_WIFI_SSID";
+char pass[] = "YOUR_WIFI_PASSWORD";
+
+// กำหนดขาใช้งาน
+#define LED_GREEN 18
+#define LED_RED 19
+#define RX2_PIN 16 // ต่อเข้าขา TX ของ A02YYUW
+#define TX2_PIN 17 // ต่อเข้าขา RX ของ A02YYUW
+
+// ใช้ HardwareSerial 2 ของ ESP32
+HardwareSerial sensorSerial(2);
+
+unsigned char data_buffer[4] = {0};
+BlynkTimer timer;
+
+// ฟังก์ชันอ่านค่าจากเซ็นเซอร์ A02YYUW
+int readA02YYUW() {
+  if (sensorSerial.available() >= 4) {
+    if (sensorSerial.read() == 0xFF) {
+      data_buffer[0] = 0xFF;
+      for (int i = 1; i < 4; i++) {
+        data_buffer[i] = sensorSerial.read();
+      }
+      
+      // ตรวจสอบ Checksum
+      unsigned char sum = (data_buffer[0] + data_buffer[1] + data_buffer[2]) & 0xFF;
+      if (sum == data_buffer[3]) {
+        int distance = (data_buffer[1] << 8) + data_buffer[2]; // ระยะทาง (มิลลิเมตร)
+        return distance;
+      }
+    }
+  }
+  return -1; // ไม่สามารถอ่านค่าได้ หรือ Checksum ผิดพลาด
+}
+
+// ฟังก์ชันทำงานตามรอบเวลา ส่งค่าขึ้น Blynk และคุม LED
+void checkSensorAndSend() {
+  int distance_mm = readA02YYUW();
+
+  // เซ็นเซอร์ A02YYUW มีระยะวัดผลที่มีประสิทธิภาพอยู่ที่ประมาณ 30 mm ถึง 4500 mm
+  if (distance_mm > 30 && distance_mm <= 4500) {
+    float distance_cm = distance_mm / 10.0;
+    
+    // สถานะ: ตรวจจับได้
+    digitalWrite(LED_GREEN, HIGH);
+    digitalWrite(LED_RED, LOW);
+
+    // ส่งค่าระยะทาง (cm) ไปยัง Blynk Virtual Pin V0
+    Blynk.virtualWrite(V0, distance_cm);
+    
+    Serial.print("Distance: ");
+    Serial.print(distance_cm);
+    Serial.println(" cm");
+  } else {
+    // สถานะ: ตรวจจับไม่ได้ / นอกช่วงระยะ
+    digitalWrite(LED_GREEN, LOW);
+    digitalWrite(LED_RED, HIGH);
+
+    // ส่งค่า -1 ไปยัง Blynk เพื่อแจ้งสถานะ Out of Range
+    Blynk.virtualWrite(V0, -1);
+    
+    Serial.println("Target out of range or measurement error!");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+
+  // ตั้งค่าขา LED
+  pinMode(LED_GREEN, OUTPUT);
+  pinMode(LED_RED, OUTPUT);
+  digitalWrite(LED_GREEN, LOW);
+  digitalWrite(LED_RED, LOW);
+
+  // เริ่มต้น Hardware Serial สำหรับเซ็นเซอร์ (Baud rate 9600)
+  sensorSerial.begin(9600, SERIAL_8N1, RX2_PIN, TX2_PIN);
+
+  // เชื่อมต่อ Blynk
+  Blynk.begin(auth, ssid, pass);
+
+  // ตั้งเวลาให้ฟังก์ชัน checkSensorAndSend ทำงานทุกๆ 500 มิลลิวินาที
+  timer.setInterval(500L, checkSensorAndSend);
+}
+
+void loop() {
+  Blynk.run();
+  timer.run();
+}
